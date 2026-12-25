@@ -107,15 +107,20 @@ impl FromStr for ThingsId {
         }
         // Materialized recurring-task instances use `<UUID>-<YYYYMMDD>` IDs:
         // the template's UUID plus the instance date (e.g. the `dloid` of a
-        // tombstone, or an instance's own key). Instances are distinct
+        // tombstone, or an instance's own key). Deleted instances appear as
+        // `TOMBSTONE-<UUID>-<YYYYMMDD>` and are distinct objects again, so
+        // the prefix stays part of the digest. Instances are distinct
         // objects and the template link travels in the `rt` field, so digest
         // the full string to keep each instance distinct and deterministic.
-        if let Some((base, date)) = s.rsplit_once('-')
+        // The digest uses the uppercased string so instance IDs parse the
+        // same regardless of UUID case, like plain UUIDs do.
+        let instance_candidate = s.strip_prefix("TOMBSTONE-").unwrap_or(s);
+        if let Some((base, date)) = instance_candidate.rsplit_once('-')
             && date.len() == 8
             && date.bytes().all(|b| b.is_ascii_digit())
             && Uuid::parse_str(base).is_ok()
         {
-            let digest = Sha1::digest(s.as_bytes());
+            let digest = Sha1::digest(s.to_uppercase().as_bytes());
             let mut bytes = [0u8; 16];
             bytes.copy_from_slice(&digest[..16]);
             return Ok(ThingsId(bytes));
@@ -339,6 +344,39 @@ mod tests {
         assert_ne!(
             first, template,
             "instance ID must differ from its template's ID"
+        );
+    }
+
+    #[test]
+    fn parse_tombstone_instance_id() {
+        let base: ThingsId = LEGACY_UUID.parse().unwrap();
+        let instance: ThingsId = format!("{LEGACY_UUID}-20190815").parse().unwrap();
+        let tombstone: ThingsId = format!("TOMBSTONE-{LEGACY_UUID}-20190815").parse().unwrap();
+        assert_ne!(tombstone, base, "tombstone must differ from its template");
+        assert_ne!(
+            tombstone, instance,
+            "tombstone must differ from the live instance"
+        );
+        let reparsed: ThingsId = tombstone.to_string().parse().unwrap();
+        assert_eq!(tombstone, reparsed, "display form must round-trip");
+    }
+
+    #[test]
+    fn parse_instance_id_regardless_of_uuid_case() {
+        let upper: ThingsId = format!("{LEGACY_UUID}-20190815").parse().unwrap();
+        let lower: ThingsId = format!("{LEGACY_UUID_LOWER}-20190815").parse().unwrap();
+        assert_eq!(
+            upper, lower,
+            "instance IDs are case-insensitive like plain UUIDs"
+        );
+    }
+
+    #[test]
+    fn reject_tombstone_without_date() {
+        assert!(
+            format!("TOMBSTONE-{LEGACY_UUID}")
+                .parse::<ThingsId>()
+                .is_err()
         );
     }
 
